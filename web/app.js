@@ -140,7 +140,7 @@
     if (i > i0 && v - arr[i - 1] < arr[i] - v) i--;
     return i;
   }
-  function valueAt(key, ts, tol = 1200) {
+  function valueAt(key, ts, tol = 2700) {
     const r = S.rec;
     if (!r || !r.ts.length) return null;
     const i = nearest(r.ts, ts);
@@ -433,8 +433,9 @@
     const age = Math.round((Date.now() / 1000 - ep) / 60);
     const ago = age < 1 ? 'právě teď' : age < 60 ? `před ${age} min` : age < 1440 ? `před ${Math.floor(age / 60)} h ${age % 60} min` : `před ${Math.floor(age / 1440)} dny`;
     el.textContent = `Měřeno v ${hm(ep)} (${ago})`;
-    el.classList.toggle('stale', age > 45);
-    if (age > 45) el.textContent += ' – data nejsou čerstvá, běží sběrač?';
+    // GitHub data stahuje zhruba jednou za hodinu, varování až když se dlouho nic nepřišlo
+    el.classList.toggle('stale', age > 180);
+    if (age > 180) el.textContent += ' – stanice teď asi neposílá data';
   }
 
   function drawCompass(deg, calm) {
@@ -597,7 +598,7 @@
       for (const k of ['ts', 't', 'dew', 'h', 'p', 'ws', 'wg']) o[k] = r[k].slice(i0, i1);
       return o;
     })();
-    const gap = days === 30 ? 3 * 3600 : 45 * 60;
+    const gap = 3 * 3600; // data chodí zhruba po hodině; čára se přeruší až při delším výpadku
 
     // srážky: po hodinách (24 h) nebo po dnech
     let bars;
@@ -1082,10 +1083,80 @@
     return `<svg viewBox="0 0 48 40" role="img" aria-label="${SYM_WORD[sym] || ''}">${b}</svg>`;
   }
 
+  function dayName(k) {
+    const today = dayKey(Date.now() / 1000);
+    if (k === today) return 'Dnes';
+    if (k === keyAdd(today, 1)) return 'Zítra';
+    return DOW_LONG[keyDate(k).getUTCDay()].replace(/^./, (x) => x.toUpperCase());
+  }
+
+  function dayRow(d, href) {
+    const row = document.createElement(href ? 'a' : 'div');
+    row.className = 'fc-row';
+    row.setAttribute('role', 'listitem');
+    if (href) row.href = href;
+    const dd = keyDate(d.d), name = dayName(d.d);
+    const day = document.createElement('div'); day.className = 'fr-day';
+    const b = document.createElement('b'); b.textContent = name;
+    const sp = document.createElement('span'); sp.textContent = `${dd.getUTCDate()}. ${dd.getUTCMonth() + 1}.`;
+    day.append(b, sp);
+    const ico = document.createElement('div'); ico.innerHTML = icon(d.sym);
+    const desc = document.createElement('div'); desc.className = 'fr-desc';
+    const w = document.createElement('span'); w.className = 'w'; w.textContent = (SYM_WORD[d.sym] || '').replace(/^./, (x) => x.toUpperCase());
+    const snow = d.sym === 'snow';
+    const amount = d.rain >= 0.1 ? (snow ? `${num(Math.max(1, Math.round(d.rain)), 0)} cm sněhu` : `${num(d.rain)} mm`) : 'bez srážek';
+    const r = document.createElement('span'); r.className = 'r';
+    r.textContent = d.rain >= 0.1 || d.prob >= 20 ? `${amount}, ${d.prob} %` : amount;
+    desc.append(w, r);
+    const spread = d.tmax_hi != null && d.tmax_lo != null ? d.tmax_hi - d.tmax_lo : 0;
+    if (spread >= 4) { const u = document.createElement('span'); u.className = 'unc'; u.textContent = 'zatím nejisté'; desc.append(u); }
+    const t = document.createElement('div'); t.className = 'fr-t';
+    t.append(document.createTextNode(`${num(d.tmax, 0)}°`));
+    const mn = document.createElement('span'); mn.textContent = `${num(d.tmin, 0)}°`; t.append(mn);
+    row.append(day, ico, desc, t);
+    row.setAttribute('aria-label', `${name} ${dd.getUTCDate()}. ${dd.getUTCMonth() + 1}.: ${SYM_WORD[d.sym] || ''}, nejvýš ${num(d.tmax, 0)}, nejníž ${num(d.tmin, 0)} stupňů, ${r.textContent}`);
+    return row;
+  }
+
+  function upcomingDays() {
+    const today = dayKey(Date.now() / 1000);
+    return (S.fc && S.fc.daily ? S.fc.daily : []).filter((d) => d.d >= today);
+  }
+
+  function renderQuick() {
+    const box = $('quick'), days = upcomingDays();
+    if (!S.fc || !days.length) { box.hidden = true; return; }
+    box.hidden = false;
+    const first = S.fc.texts && S.fc.texts[0];
+    $('quick-text').textContent = first ? `${first.title}: ${first.text}`.replace(/ (°C|cm|mm|km\/h|%)/g, ' $1') : '';
+    const list = $('quick-days');
+    list.replaceChildren(...days.slice(0, 3).map((d) => dayRow(d, '#predpoved')));
+  }
+
+  function renderNowChart() {
+    const r = S.rec, el = $('now-chart');
+    if (!r || !r.ts.length) return;
+    const last = r.ts[r.ts.length - 1], xMin = last - 86400;
+    const i0 = bisect(r.ts, xMin);
+    let tmx = null, tmn = null;
+    for (let i = i0; i < r.ts.length; i++) { const t = r.t[i]; if (t == null) continue; if (tmx == null || t > tmx) tmx = t; if (tmn == null || t < tmn) tmn = t; }
+    const c1 = css('--series-1');
+    timeChart(el, {
+      label: 'Teplota za posledních 24 hodin', x: r.ts, xMin, xMax: last, ticks: 'hours', gap: 3 * 3600, height: 150, zero: true, minSpan: 4,
+      series: [{ name: 'Teplota', v: r.t, color: c1 }],
+      readoutEl: $('now-chart-readout'),
+      readout: (i) => i == null ? ['nejvýš ', { b: num(tmx) }, ' · nejníž ', { b: num(tmn) }] : [{ b: `${num(r.t[i])} °C` }, ` v ${hm(r.ts[i])}`],
+      tipTitle: (i) => `${DOW_LONG[L(r.ts[i]).getUTCDay()]} ${hm(r.ts[i])}`,
+      tipRows: (i) => [{ color: c1, value: `${num(r.t[i])} °C`, name: 'teplota' }],
+    });
+  }
+
   function renderForecast() {
-    const fc = S.fc, sec = $('fc-section');
-    if (!fc || !fc.daily || !fc.daily.length) { sec.hidden = true; return; }
-    sec.hidden = false;
+    const fc = S.fc;
+    const ok = !!(fc && fc.daily && fc.daily.length);
+    $('fc-missing').hidden = ok;
+    for (const id of ['fc-texts', 'fc-days']) $(id).hidden = !ok;
+    if (!ok) return;
     const nModels = fc.models.filter((m) => m.mae1 != null).length;
     $('fc-note').textContent = `spočteno v ${hm(fc.generated)} z ${nModels} modelů`;
 
@@ -1101,36 +1172,8 @@
       tb.append(c);
     }
 
-    // dny
-    const today = dayKey(Date.now() / 1000), tomorrow = keyAdd(today, 1);
-    const db = $('fc-days');
-    db.replaceChildren();
-    for (const d of fc.daily) {
-      const c = document.createElement('div');
-      c.className = 'card fc-day';
-      c.setAttribute('role', 'listitem');
-      const dd = keyDate(d.d);
-      const name = d.d === today ? 'Dnes' : d.d === tomorrow ? 'Zítra' : DOW_LONG[dd.getUTCDay()].replace(/^./, (x) => x.toUpperCase());
-      const snow = d.sym === 'snow';
-      const rainTxt = d.rain >= 0.1 ? (snow ? `${num(Math.max(1, Math.round(d.rain)), 0)} cm` : `${num(d.rain)} mm`) : 'bez srážek';
-      const spread = d.tmax_hi != null && d.tmax_lo != null ? d.tmax_hi - d.tmax_lo : 0;
-      const parts = [
-        ['dn', name], ['dd', `${dd.getUTCDate()}. ${dd.getUTCMonth() + 1}.`],
-      ];
-      for (const [cls, txt] of parts) { const e = document.createElement('div'); e.className = cls; e.textContent = txt; c.append(e); }
-      c.insertAdjacentHTML('beforeend', icon(d.sym));
-      const sw = document.createElement('div'); sw.className = 'sw'; sw.textContent = SYM_WORD[d.sym] || ''; c.append(sw);
-      const tt = document.createElement('div'); tt.className = 'tt';
-      tt.append(document.createTextNode(`${num(d.tmax, 0)}° `));
-      const mn = document.createElement('span'); mn.textContent = `/ ${num(d.tmin, 0)}°`; tt.append(mn);
-      c.append(tt);
-      const rr = document.createElement('div'); rr.className = 'rr';
-      rr.textContent = d.rain >= 0.1 || d.prob >= 20 ? `${rainTxt} · ${d.prob} %` : rainTxt;
-      c.append(rr);
-      if (spread >= 4) { const u = document.createElement('div'); u.className = 'unc'; u.textContent = 'nejisté'; u.title = `modely se liší o ${num(spread)} °C`; c.append(u); }
-      c.title = `${name} ${dd.getUTCDate()}. ${dd.getUTCMonth() + 1}.: ${SYM_WORD[d.sym] || ''}, ${num(d.tmin)} až ${num(d.tmax)} °C, srážky ${num(d.rain)} mm (${d.prob} %), vítr do ${num(d.ws)} km/h, nárazy ${num(d.wg)} km/h`;
-      db.append(c);
-    }
+    // dny pod sebou
+    $('fc-days').replaceChildren(...upcomingDays().map((d) => dayRow(d)));
 
     // grafy na 48 h
     const H = fc.hourly, now = Date.now() / 1000;
@@ -1191,13 +1234,43 @@
       fc.models.map((m) => [m.name, m.src + (m.horizon ? ` (na ${m.horizon / 24} dny)` : ''), m.mae1 != null ? num(m.mae1) : '–', m.weight != null ? `${m.weight} %` : '–']));
   }
 
+  /* ================================================================ záložky */
+  const TABS = ['ted', 'predpoved', 'grafy', 'statistiky'];
+  const dirty = { ted: true, predpoved: true, grafy: true, statistiky: true };
+  S.tab = 'ted';
+
+  function renderTab(name) {
+    if (!S.rec || !dirty[name]) return;
+    dirty[name] = false;
+    if (name === 'ted') { renderNow(); renderQuick(); renderNowChart(); }
+    else if (name === 'predpoved') renderForecast();
+    else if (name === 'grafy') renderTrend();
+    else if (name === 'statistiky') renderYear();
+  }
+
+  function showTab(name, scroll) {
+    if (!TABS.includes(name)) name = 'ted';
+    const changed = name !== S.tab;
+    S.tab = name;
+    hideTip();
+    for (const t of TABS) $('tab-' + t).hidden = t !== name;
+    for (const a of document.querySelectorAll('.tabbar a')) {
+      if (a.dataset.tab === name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    }
+    if (changed && scroll) window.scrollTo(0, 0);
+    renderTab(name);
+  }
+
+  // nová data / jiná šířka / jiný režim -> všechny záložky překreslit (viditelnou hned, ostatní při otevření)
+  function markDirty() {
+    for (const t of TABS) dirty[t] = true;
+    renderTab(S.tab);
+  }
+
   /* ================================================================ vše dohromady */
   function renderAll() {
-    renderNow();
     renderStatus();
-    renderForecast();
-    renderTrend();
-    renderYear();
+    markDirty();
   }
 
   function bindControls() {
@@ -1220,14 +1293,22 @@
       if (Math.abs(innerWidth - lastW) < 4) return;
       lastW = innerWidth;
       clearTimeout(t);
-      t = setTimeout(() => { if (S.rec) { renderForecast(); renderTrend(); renderYear(); } }, 150);
+      t = setTimeout(() => { if (S.rec) markDirty(); }, 150);
     });
-    darkMq.addEventListener('change', () => { if (S.rec) { renderAll(); } });
+    darkMq.addEventListener('change', () => { if (S.rec) markDirty(); });
     addEventListener('scroll', hideTip, { passive: true });
+    addEventListener('hashchange', () => showTab(location.hash.slice(1), true));
+    document.querySelector('.tabbar').addEventListener('click', (ev) => {
+      const a = ev.target.closest('a');
+      if (a && a.dataset.tab === S.tab) window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+    // aplikace z plochy telefonu: po návratu z pozadí hned načíst čerstvá data
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && S.rec) refresh(); });
   }
 
   async function start() {
     bindControls();
+    showTab(location.hash.slice(1), false);
     try {
       await loadAll();
       renderAll();
